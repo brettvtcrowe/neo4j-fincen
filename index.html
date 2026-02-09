@@ -1,0 +1,1497 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>FinCEN Data → Neo4j Ingestion Guide</title>
+<link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #0a0c10;
+  --surface: #12151c;
+  --surface-hover: #1a1e28;
+  --border: #242938;
+  --border-active: #3d6bff;
+  --text: #e2e4ea;
+  --text-dim: #8891a5;
+  --accent: #3d6bff;
+  --accent-glow: rgba(61, 107, 255, 0.15);
+  --green: #34d399;
+  --green-dim: rgba(52, 211, 153, 0.12);
+  --amber: #fbbf24;
+  --amber-dim: rgba(251, 191, 36, 0.12);
+  --red: #f87171;
+  --red-dim: rgba(248, 113, 113, 0.12);
+  --pink: #f472b6;
+  --cyan: #22d3ee;
+  --mono: 'DM Mono', 'Fira Code', monospace;
+  --serif: 'Instrument Serif', Georgia, serif;
+  --sans: 'DM Sans', -apple-system, sans-serif;
+  --radius: 10px;
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+html { scroll-behavior: smooth; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.7;
+  overflow-x: hidden;
+}
+
+/* ─── NOISE TEXTURE ─── */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.03'/%3E%3C/svg%3E");
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* ─── PROGRESS BAR ─── */
+#progress-bar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  height: 3px;
+  background: linear-gradient(90deg, var(--accent), var(--cyan));
+  z-index: 1000;
+  transition: width 0.3s ease;
+  box-shadow: 0 0 12px var(--accent);
+}
+
+/* ─── SIDEBAR NAV ─── */
+nav {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 280px;
+  height: 100vh;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  padding: 28px 20px;
+  overflow-y: auto;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+}
+
+nav .logo {
+  font-family: var(--serif);
+  font-size: 22px;
+  color: var(--text);
+  margin-bottom: 6px;
+  letter-spacing: -0.02em;
+}
+
+nav .logo span { color: var(--accent); }
+
+nav .subtitle {
+  font-size: 12px;
+  color: var(--text-dim);
+  margin-bottom: 28px;
+  font-family: var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+nav ul { list-style: none; flex: 1; }
+
+nav ul li { margin-bottom: 2px; }
+
+nav ul li a {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  color: var(--text-dim);
+  text-decoration: none;
+  font-size: 13.5px;
+  font-weight: 500;
+  transition: all 0.2s;
+}
+
+nav ul li a:hover {
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+nav ul li a.active {
+  background: var(--accent-glow);
+  color: var(--accent);
+  border: 1px solid rgba(61, 107, 255, 0.2);
+}
+
+nav ul li a .step-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--border);
+  font-size: 11px;
+  font-family: var(--mono);
+  color: var(--text-dim);
+  flex-shrink: 0;
+}
+
+nav ul li a.active .step-num {
+  background: var(--accent);
+  color: #fff;
+}
+
+nav ul li a.completed .step-num {
+  background: var(--green);
+  color: #fff;
+}
+
+nav .progress-summary {
+  padding: 16px;
+  background: var(--surface-hover);
+  border-radius: var(--radius);
+  margin-top: 16px;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+nav .progress-summary .bar-track {
+  height: 4px;
+  background: var(--border);
+  border-radius: 2px;
+  margin-top: 8px;
+  overflow: hidden;
+}
+
+nav .progress-summary .bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--green), var(--cyan));
+  border-radius: 2px;
+  transition: width 0.4s ease;
+}
+
+/* ─── MAIN CONTENT ─── */
+main {
+  margin-left: 280px;
+  padding: 48px 60px 120px;
+  max-width: 900px;
+  position: relative;
+  z-index: 1;
+}
+
+/* ─── HERO ─── */
+.hero {
+  margin-bottom: 64px;
+  padding-bottom: 48px;
+  border-bottom: 1px solid var(--border);
+}
+
+.hero h1 {
+  font-family: var(--serif);
+  font-size: 52px;
+  font-weight: 400;
+  line-height: 1.1;
+  letter-spacing: -0.03em;
+  margin-bottom: 20px;
+}
+
+.hero h1 em {
+  font-style: italic;
+  color: var(--accent);
+}
+
+.hero .lead {
+  font-size: 18px;
+  color: var(--text-dim);
+  max-width: 600px;
+  line-height: 1.7;
+}
+
+.hero .meta-pills {
+  display: flex;
+  gap: 10px;
+  margin-top: 24px;
+  flex-wrap: wrap;
+}
+
+.hero .meta-pills .pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  font-size: 12px;
+  font-family: var(--mono);
+  color: var(--text-dim);
+}
+
+.hero .meta-pills .pill svg { width: 14px; height: 14px; }
+
+/* ─── SECTIONS ─── */
+section {
+  margin-bottom: 72px;
+  scroll-margin-top: 32px;
+  animation: fadeUp 0.5s ease both;
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(16px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+section .section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--accent);
+  margin-bottom: 12px;
+}
+
+section .section-label .num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--accent-glow);
+  border: 1px solid rgba(61, 107, 255, 0.25);
+  font-size: 13px;
+}
+
+section h2 {
+  font-family: var(--serif);
+  font-size: 34px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  margin-bottom: 20px;
+  line-height: 1.2;
+}
+
+section p {
+  color: var(--text-dim);
+  margin-bottom: 16px;
+  max-width: 680px;
+}
+
+section p strong { color: var(--text); font-weight: 600; }
+
+/* ─── ANALOGY BOX ─── */
+.analogy {
+  background: linear-gradient(135deg, rgba(61, 107, 255, 0.06), rgba(34, 211, 238, 0.04));
+  border: 1px solid rgba(61, 107, 255, 0.15);
+  border-radius: var(--radius);
+  padding: 24px 28px;
+  margin: 24px 0;
+  position: relative;
+}
+
+.analogy::before {
+  content: '💡';
+  position: absolute;
+  top: -14px;
+  left: 20px;
+  background: var(--bg);
+  padding: 0 8px;
+  font-size: 20px;
+}
+
+.analogy .label {
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--cyan);
+  margin-bottom: 8px;
+}
+
+.analogy p {
+  color: var(--text);
+  font-size: 15px;
+  margin: 0;
+}
+
+/* ─── GRAPH MODEL DIAGRAM ─── */
+.graph-model {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 40px;
+  margin: 28px 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.graph-model svg {
+  width: 100%;
+  max-width: 700px;
+  margin: 0 auto;
+  display: block;
+}
+
+/* ─── CODE BLOCKS ─── */
+.code-block {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 20px 0;
+  overflow: hidden;
+}
+
+.code-block .code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 18px;
+  background: var(--surface-hover);
+  border-bottom: 1px solid var(--border);
+}
+
+.code-block .code-header .lang {
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+
+.code-block .code-header .copy-btn {
+  background: none;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.code-block .code-header .copy-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.code-block pre {
+  padding: 20px;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text);
+}
+
+.code-block pre .comment { color: #5c6b8a; }
+.code-block pre .keyword { color: var(--pink); }
+.code-block pre .string { color: var(--green); }
+.code-block pre .function { color: var(--cyan); }
+.code-block pre .variable { color: var(--amber); }
+.code-block pre .number { color: var(--pink); }
+
+/* ─── INFO CARDS ─── */
+.card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  margin: 24px 0;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 24px;
+  transition: all 0.25s;
+}
+
+.card:hover {
+  border-color: var(--border-active);
+  transform: translateY(-2px);
+  box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+}
+
+.card .card-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  margin-bottom: 14px;
+}
+
+.card h3 {
+  font-size: 15px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.card p {
+  font-size: 13px;
+  color: var(--text-dim);
+  line-height: 1.6;
+  margin: 0;
+}
+
+/* ─── PATH CHOOSER ─── */
+.path-chooser {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  margin: 28px 0;
+}
+
+.path-option {
+  background: var(--surface);
+  border: 2px solid var(--border);
+  border-radius: var(--radius);
+  padding: 28px;
+  cursor: pointer;
+  transition: all 0.25s;
+  position: relative;
+}
+
+.path-option:hover {
+  border-color: var(--accent);
+  background: var(--surface-hover);
+}
+
+.path-option.selected {
+  border-color: var(--accent);
+  background: var(--accent-glow);
+}
+
+.path-option .path-badge {
+  display: inline-block;
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  padding: 4px 10px;
+  border-radius: 4px;
+  margin-bottom: 12px;
+}
+
+.path-option h3 {
+  font-size: 18px;
+  margin-bottom: 8px;
+}
+
+.path-option p {
+  font-size: 13px;
+  color: var(--text-dim);
+  margin: 0;
+}
+
+.path-content { display: none; }
+.path-content.visible { display: block; }
+
+/* ─── CHECKLIST ─── */
+.checklist {
+  margin: 20px 0;
+}
+
+.checklist-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.checklist-item:last-child { border-bottom: none; }
+
+.checklist-item input[type="checkbox"] {
+  appearance: none;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--border);
+  border-radius: 5px;
+  cursor: pointer;
+  flex-shrink: 0;
+  margin-top: 2px;
+  transition: all 0.2s;
+  position: relative;
+}
+
+.checklist-item input[type="checkbox"]:checked {
+  background: var(--green);
+  border-color: var(--green);
+}
+
+.checklist-item input[type="checkbox"]:checked::after {
+  content: '✓';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.checklist-item label {
+  font-size: 14px;
+  cursor: pointer;
+  color: var(--text);
+}
+
+.checklist-item label .detail {
+  display: block;
+  font-size: 13px;
+  color: var(--text-dim);
+  margin-top: 4px;
+}
+
+/* ─── WARNING / TIP BOXES ─── */
+.callout {
+  border-radius: var(--radius);
+  padding: 20px 24px;
+  margin: 20px 0;
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.callout.tip {
+  background: var(--green-dim);
+  border: 1px solid rgba(52, 211, 153, 0.2);
+}
+
+.callout.warning {
+  background: var(--amber-dim);
+  border: 1px solid rgba(251, 191, 36, 0.2);
+}
+
+.callout.danger {
+  background: var(--red-dim);
+  border: 1px solid rgba(248, 113, 113, 0.2);
+}
+
+.callout .callout-icon { font-size: 18px; flex-shrink: 0; margin-top: 1px; }
+
+.callout .callout-body { font-size: 14px; }
+.callout .callout-body strong { color: var(--text); }
+
+/* ─── TABLES ─── */
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 20px 0;
+  font-size: 13.5px;
+}
+
+.data-table th {
+  text-align: left;
+  padding: 12px 16px;
+  background: var(--surface-hover);
+  border-bottom: 2px solid var(--border);
+  font-family: var(--mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-dim);
+}
+
+.data-table td {
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+}
+
+.data-table tr:hover td { background: var(--surface); }
+
+.data-table code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--surface-hover);
+  padding: 2px 7px;
+  border-radius: 4px;
+  color: var(--cyan);
+}
+
+/* ─── STEP CONNECTOR ─── */
+.step-connector {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px 0;
+  color: var(--border);
+}
+
+.step-connector svg { width: 24px; height: 24px; }
+
+/* ─── COLLAPSIBLE ─── */
+details {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 16px 0;
+  overflow: hidden;
+}
+
+details summary {
+  padding: 16px 20px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  user-select: none;
+  list-style: none;
+  transition: background 0.2s;
+}
+
+details summary:hover { background: var(--surface-hover); }
+
+details summary::before {
+  content: '▸';
+  font-size: 12px;
+  color: var(--text-dim);
+  transition: transform 0.2s;
+}
+
+details[open] summary::before { transform: rotate(90deg); }
+
+details .details-body {
+  padding: 0 20px 20px;
+  font-size: 14px;
+  color: var(--text-dim);
+}
+
+/* ─── RESPONSIVE ─── */
+@media (max-width: 900px) {
+  nav { display: none; }
+  main { margin-left: 0; padding: 32px 24px 80px; }
+  .hero h1 { font-size: 36px; }
+  .path-chooser { grid-template-columns: 1fr; }
+}
+
+/* ─── SCROLLBAR ─── */
+::-webkit-scrollbar { width: 6px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
+</style>
+</head>
+<body>
+
+<div id="progress-bar" style="width: 0%"></div>
+
+<!-- ─── SIDEBAR ─── -->
+<nav>
+  <div class="logo">FinCEN → <span>Neo4j</span></div>
+  <div class="subtitle">Ingestion Guide</div>
+  <ul>
+    <li><a href="#understand" class="active"><span class="step-num">0</span> The Big Picture</a></li>
+    <li><a href="#inventory"><span class="step-num">1</span> Your Data Inventory</a></li>
+    <li><a href="#model"><span class="step-num">2</span> The Graph Model</a></li>
+    <li><a href="#setup"><span class="step-num">3</span> Set Up Neo4j</a></li>
+    <li><a href="#ingest"><span class="step-num">4</span> Ingest the Data</a></li>
+    <li><a href="#verify"><span class="step-num">5</span> Verify It Worked</a></li>
+    <li><a href="#explore"><span class="step-num">6</span> Explore &amp; Query</a></li>
+    <li><a href="#graphrag"><span class="step-num">7</span> GraphRAG Next Steps</a></li>
+  </ul>
+  <div class="progress-summary">
+    <span id="progress-text">0 of 8 steps viewed</span>
+    <div class="bar-track"><div class="bar-fill" id="bar-fill" style="width: 0%"></div></div>
+  </div>
+</nav>
+
+<!-- ─── MAIN ─── -->
+<main>
+
+<!-- ═══════════ HERO ═══════════ -->
+<div class="hero">
+  <h1>Getting FinCEN Files<br>into <em>Neo4j</em></h1>
+  <p class="lead">A step-by-step guide for non-developers to ingest ICIJ's suspicious-activity-report data into a graph database — and set yourself up for GraphRAG experimentation.</p>
+  <div class="meta-pills">
+    <span class="pill">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+      ~30 min
+    </span>
+    <span class="pill">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+      Beginner
+    </span>
+    <span class="pill">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M12 1v6m0 6v6m-7-11l5.2 3m3.6 2.1L19 19m0-14l-5.2 3M8.4 13.9 3 19"/></svg>
+      ~4,500 transactions · ~5,500 bank connections
+    </span>
+  </div>
+</div>
+
+<!-- ═══════════ STEP 0: BIG PICTURE ═══════════ -->
+<section id="understand">
+  <div class="section-label"><span class="num">0</span> Orientation</div>
+  <h2>What are we actually doing?</h2>
+
+  <div class="analogy">
+    <div class="label">Think of it this way</div>
+    <p>Imagine you have a massive filing cabinet full of suspicious bank-transaction reports (SARs). Right now those reports are in flat spreadsheets — rows and columns. We're going to <strong>re-organize that filing cabinet into a web of connections</strong> — a graph — so you can visually trace money flows between banks and countries, like following threads on a crime-investigation board.</p>
+  </div>
+
+  <p>This repo contains data from the <strong>ICIJ FinCEN Files investigation</strong> — leaked Suspicious Activity Reports (SARs) that were filed with the U.S. Treasury's Financial Crimes Enforcement Network. The data covers ~$2 trillion in transactions flagged for potential money laundering.</p>
+
+  <p>Here's the journey we'll take:</p>
+
+  <div class="card-grid">
+    <div class="card">
+      <div class="card-icon" style="background: var(--accent-glow);">📦</div>
+      <h3>Understand your data</h3>
+      <p>What files you have, what's in them, and how they connect</p>
+    </div>
+    <div class="card">
+      <div class="card-icon" style="background: var(--green-dim);">🧩</div>
+      <h3>See the graph model</h3>
+      <p>How flat CSV rows transform into nodes &amp; relationships</p>
+    </div>
+    <div class="card">
+      <div class="card-icon" style="background: var(--amber-dim);">🔧</div>
+      <h3>Set up Neo4j</h3>
+      <p>Get a graph database running (local or cloud)</p>
+    </div>
+    <div class="card">
+      <div class="card-icon" style="background: var(--red-dim);">🚀</div>
+      <h3>Ingest &amp; explore</h3>
+      <p>Load the data and start querying with Cypher</p>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ STEP 1: DATA INVENTORY ═══════════ -->
+<section id="inventory">
+  <div class="section-label"><span class="num">1</span> Data Inventory</div>
+  <h2>What's in this repo?</h2>
+
+  <p>Think of these files in <strong>three layers</strong>: raw data, loading scripts, and convenience shortcuts.</p>
+
+  <h3 style="margin: 28px 0 12px; font-size: 18px;">Layer 1 — Raw Data (what you're ingesting)</h3>
+
+  <table class="data-table">
+    <thead>
+      <tr><th>File</th><th>What it contains</th><th>Rows</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>download_transactions_map.csv</code></td>
+        <td>Each row = one transaction filing. Contains the originator bank, beneficiary bank, filer, dates, amounts, countries.</td>
+        <td>~4,500</td>
+      </tr>
+      <tr>
+        <td><code>download_bank_connections.csv</code></td>
+        <td>Each row = a bank mentioned in a SAR that the filer flagged as "concerning." Links filings to investigated entities.</td>
+        <td>~5,500</td>
+      </tr>
+      <tr>
+        <td><code>countries.json</code></td>
+        <td>Lookup table: country names, ISO codes, lat/lng coordinates for mapping.</td>
+        <td>263</td>
+      </tr>
+      <tr>
+        <td><code>sar-data.json</code></td>
+        <td>Same transaction data as the CSV but in JSON format (scraped from ICIJ site).</td>
+        <td>~4,500</td>
+      </tr>
+      <tr>
+        <td><code>sar-details.json</code></td>
+        <td>Same bank-connection data as the CSV in JSON format.</td>
+        <td>~5,500</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3 style="margin: 28px 0 12px; font-size: 18px;">Layer 2 — Loading Scripts (how to get data in)</h3>
+
+  <table class="data-table">
+    <thead>
+      <tr><th>File</th><th>Purpose</th><th>Use when</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>fincen_csv.cypher</code></td>
+        <td>Cypher script that loads CSV files directly into Neo4j. Creates all nodes, relationships, and indexes.</td>
+        <td><strong>Recommended</strong> — simplest path</td>
+      </tr>
+      <tr>
+        <td><code>fincen.cypher</code></td>
+        <td>Cypher script that loads from the JSON files. Requires the APOC plugin.</td>
+        <td>Alternative if you prefer JSON</td>
+      </tr>
+      <tr>
+        <td><code>fincen.dump</code></td>
+        <td>Pre-built Neo4j database dump. Just import — zero scripting needed.</td>
+        <td>Fastest "just get it working" path</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3 style="margin: 28px 0 12px; font-size: 18px;">Layer 3 — Extras</h3>
+
+  <table class="data-table">
+    <thead>
+      <tr><th>File</th><th>Purpose</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code>fincen.neo4j-bloom-perspective</code></td>
+        <td>Pre-configured visual styling for Neo4j Bloom (the visual explorer)</td>
+      </tr>
+      <tr>
+        <td><code>FinCEN.ipynb</code></td>
+        <td>Databricks/PySpark notebook showing advanced ingestion via the Neo4j Spark connector</td>
+      </tr>
+      <tr>
+        <td><code>*.png</code></td>
+        <td>Screenshots for the README documentation</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="analogy">
+    <div class="label">The mental model</div>
+    <p>CSVs &amp; JSONs = raw ingredients. Cypher scripts = the recipe. The dump file = a frozen meal — pre-made, just reheat. You choose how much cooking you want to do.</p>
+  </div>
+</section>
+
+<!-- ═══════════ STEP 2: GRAPH MODEL ═══════════ -->
+<section id="model">
+  <div class="section-label"><span class="num">2</span> The Graph Model</div>
+  <h2>How flat tables become a graph</h2>
+
+  <p>In a spreadsheet, relationships are <em>implied</em> (two columns in the same row happen to be related). In a graph, relationships are <strong>explicit first-class objects</strong>. Here's what this data looks like as a graph:</p>
+
+  <!-- GRAPH MODEL DIAGRAM -->
+  <div class="graph-model">
+    <svg viewBox="0 0 700 400" xmlns="http://www.w3.org/2000/svg">
+      <!-- Lines / Relationships -->
+      <defs>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="8" refY="3" orient="auto">
+          <polygon points="0 0, 8 3, 0 6" fill="#3d6bff" opacity="0.6"/>
+        </marker>
+      </defs>
+      <!-- Filing → Entity (ORIGINATOR) -->
+      <line x1="350" y1="180" x2="140" y2="100" stroke="#3d6bff" stroke-width="1.5" opacity="0.4" marker-end="url(#arrow)"/>
+      <text x="220" y="125" fill="#8891a5" font-size="10" font-family="DM Mono" transform="rotate(-22, 220, 125)">ORIGINATOR</text>
+
+      <!-- Filing → Entity (BENEFITS) -->
+      <line x1="350" y1="180" x2="560" y2="100" stroke="#3d6bff" stroke-width="1.5" opacity="0.4" marker-end="url(#arrow)"/>
+      <text x="460" y="125" fill="#8891a5" font-size="10" font-family="DM Mono" transform="rotate(22, 460, 125)">BENEFITS</text>
+
+      <!-- Entity (Filer) → Filing (FILED) -->
+      <line x1="350" y1="320" x2="350" y2="210" stroke="#3d6bff" stroke-width="1.5" opacity="0.4" marker-end="url(#arrow)"/>
+      <text x="362" y="270" fill="#8891a5" font-size="10" font-family="DM Mono">FILED</text>
+
+      <!-- Filing → Entity (CONCERNS) -->
+      <line x1="350" y1="180" x2="560" y2="310" stroke="#3d6bff" stroke-width="1.5" opacity="0.4" marker-end="url(#arrow)"/>
+      <text x="472" y="260" fill="#8891a5" font-size="10" font-family="DM Mono" transform="rotate(30, 472, 260)">CONCERNS</text>
+
+      <!-- Entity → Country -->
+      <line x1="130" y1="100" x2="50" y2="210" stroke="#fbbf24" stroke-width="1.5" opacity="0.3" marker-end="url(#arrow)"/>
+      <text x="60" y="160" fill="#8891a5" font-size="10" font-family="DM Mono" transform="rotate(55, 60, 160)">COUNTRY</text>
+
+      <line x1="570" y1="100" x2="650" y2="210" stroke="#fbbf24" stroke-width="1.5" opacity="0.3" marker-end="url(#arrow)"/>
+      <text x="620" y="160" fill="#8891a5" font-size="10" font-family="DM Mono" transform="rotate(-55, 620, 160)">COUNTRY</text>
+
+      <!-- Nodes -->
+      <!-- Filing (center) -->
+      <circle cx="350" cy="185" r="42" fill="#1a1228" stroke="#c990c0" stroke-width="2.5"/>
+      <text x="350" y="182" text-anchor="middle" fill="#c990c0" font-size="13" font-weight="600" font-family="DM Sans">Filing</text>
+      <text x="350" y="198" text-anchor="middle" fill="#8891a5" font-size="9" font-family="DM Mono">(SAR)</text>
+
+      <!-- Originator Entity (top-left) -->
+      <circle cx="130" cy="90" r="36" fill="#1c1510" stroke="#f79767" stroke-width="2.5"/>
+      <text x="130" y="87" text-anchor="middle" fill="#f79767" font-size="12" font-weight="600" font-family="DM Sans">Entity</text>
+      <text x="130" y="101" text-anchor="middle" fill="#8891a5" font-size="9" font-family="DM Mono">(originator)</text>
+
+      <!-- Beneficiary Entity (top-right) -->
+      <circle cx="570" cy="90" r="36" fill="#1c1510" stroke="#f79767" stroke-width="2.5"/>
+      <text x="570" y="87" text-anchor="middle" fill="#f79767" font-size="12" font-weight="600" font-family="DM Sans">Entity</text>
+      <text x="570" y="101" text-anchor="middle" fill="#8891a5" font-size="9" font-family="DM Mono">(beneficiary)</text>
+
+      <!-- Filer Entity (bottom-center) -->
+      <circle cx="350" cy="330" r="36" fill="#1c1510" stroke="#f79767" stroke-width="2.5"/>
+      <text x="350" y="327" text-anchor="middle" fill="#f79767" font-size="12" font-weight="600" font-family="DM Sans">Entity</text>
+      <text x="350" y="341" text-anchor="middle" fill="#8891a5" font-size="9" font-family="DM Mono">(filer bank)</text>
+
+      <!-- Concerned Entity (bottom-right) -->
+      <circle cx="570" cy="320" r="36" fill="#1c1510" stroke="#f79767" stroke-width="2.5"/>
+      <text x="570" y="317" text-anchor="middle" fill="#f79767" font-size="12" font-weight="600" font-family="DM Sans">Entity</text>
+      <text x="570" y="331" text-anchor="middle" fill="#8891a5" font-size="9" font-family="DM Mono">(concerned)</text>
+
+      <!-- Country (left) -->
+      <circle cx="45" cy="220" r="30" fill="#1a1a10" stroke="#ffe081" stroke-width="2.5"/>
+      <text x="45" y="223" text-anchor="middle" fill="#ffe081" font-size="12" font-weight="600" font-family="DM Sans">Country</text>
+
+      <!-- Country (right) -->
+      <circle cx="655" cy="220" r="30" fill="#1a1a10" stroke="#ffe081" stroke-width="2.5"/>
+      <text x="655" y="223" text-anchor="middle" fill="#ffe081" font-size="12" font-weight="600" font-family="DM Sans">Country</text>
+    </svg>
+  </div>
+
+  <h3 style="margin: 28px 0 16px; font-size: 20px;">Nodes (the circles)</h3>
+
+  <table class="data-table">
+    <thead>
+      <tr><th>Node Label</th><th>What it represents</th><th>Key Properties</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><code style="color: #c990c0;">Filing</code></td>
+        <td>One Suspicious Activity Report — a filing submitted to FinCEN</td>
+        <td><code>id</code>, <code>amount</code>, <code>begin_date</code>, <code>end_date</code>, <code>number</code> (transaction count)</td>
+      </tr>
+      <tr>
+        <td><code style="color: #f79767;">Entity</code></td>
+        <td>A bank or financial institution involved in a transaction</td>
+        <td><code>id</code>, <code>name</code>, <code>location</code> (lat/lng point)</td>
+      </tr>
+      <tr>
+        <td><code style="color: #ffe081;">Country</code></td>
+        <td>A country where a bank operates</td>
+        <td><code>code</code> (ISO3), <code>name</code>, <code>location</code></td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h3 style="margin: 28px 0 16px; font-size: 20px;">Relationships (the arrows)</h3>
+
+  <table class="data-table">
+    <thead>
+      <tr><th>Relationship</th><th>From → To</th><th>Meaning</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>FILED</code></td><td>Entity → Filing</td><td>This bank <em>submitted</em> this SAR to FinCEN</td></tr>
+      <tr><td><code>ORIGINATOR</code></td><td>Filing → Entity</td><td>This bank <em>originated</em> (sent) the money</td></tr>
+      <tr><td><code>BENEFITS</code></td><td>Filing → Entity</td><td>This bank <em>received</em> the money</td></tr>
+      <tr><td><code>CONCERNS</code></td><td>Filing → Entity</td><td>This bank was flagged as <em>concerning</em> in the report</td></tr>
+      <tr><td><code>COUNTRY</code></td><td>Entity → Country</td><td>This bank is <em>located in</em> this country</td></tr>
+    </tbody>
+  </table>
+
+  <div class="analogy">
+    <div class="label">Reading a graph relationship</div>
+    <p>Read it like a sentence: <strong>"Deutsche Bank</strong> <code>FILED</code> <strong>SAR #3297"</strong> which shows money was sent from <strong>CIMB Bank</strong> (<code>ORIGINATOR</code>) to <strong>Barclays</strong> (<code>BENEFITS</code>). Both banks have a <code>COUNTRY</code> link to their nation. One filing, four relationships, instant context.</p>
+  </div>
+</section>
+
+<!-- ═══════════ STEP 3: SETUP ═══════════ -->
+<section id="setup">
+  <div class="section-label"><span class="num">3</span> Set Up Neo4j</div>
+  <h2>Get your graph database running</h2>
+
+  <p>Choose the path that matches your comfort level. Both end in the same place.</p>
+
+  <div class="path-chooser">
+    <div class="path-option selected" onclick="choosePath('aura')">
+      <div class="path-badge" style="background: var(--green-dim); color: var(--green);">Recommended</div>
+      <h3>☁️ Neo4j Aura (Cloud)</h3>
+      <p>Zero installation. Free tier available. Best for experimentation and getting started fast.</p>
+    </div>
+    <div class="path-option" onclick="choosePath('desktop')">
+      <div class="path-badge" style="background: var(--amber-dim); color: var(--amber);">Local</div>
+      <h3>💻 Neo4j Desktop</h3>
+      <p>Install on your machine. Full control. Slightly more setup but no cloud dependency.</p>
+    </div>
+  </div>
+
+  <!-- AURA PATH -->
+  <div id="path-aura" class="path-content visible">
+    <h3 style="margin: 20px 0 16px; font-size: 18px;">Neo4j Aura Setup</h3>
+
+    <div class="checklist">
+      <div class="checklist-item">
+        <input type="checkbox" id="a1" onchange="updateProgress()">
+        <label for="a1"><strong>Create a free Aura account</strong>
+          <span class="detail">Go to <strong>console.neo4j.io</strong> → Sign up (Google/email). No credit card for the free tier.</span>
+        </label>
+      </div>
+      <div class="checklist-item">
+        <input type="checkbox" id="a2" onchange="updateProgress()">
+        <label for="a2"><strong>Create a new AuraDB Free instance</strong>
+          <span class="detail">Click "New Instance" → Choose "AuraDB Free" → Name it "fincen" → Create. Save the auto-generated password immediately.</span>
+        </label>
+      </div>
+      <div class="checklist-item">
+        <input type="checkbox" id="a3" onchange="updateProgress()">
+        <label for="a3"><strong>Wait for it to start (~2 min)</strong>
+          <span class="detail">You'll see a green "Running" status when it's ready.</span>
+        </label>
+      </div>
+      <div class="checklist-item">
+        <input type="checkbox" id="a4" onchange="updateProgress()">
+        <label for="a4"><strong>Open Neo4j Browser</strong>
+          <span class="detail">Click the "Query" button on your instance. This opens the Cypher query editor where you'll paste the ingestion scripts.</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <span class="callout-icon">✅</span>
+      <div class="callout-body"><strong>Shortcut: Use the dump file.</strong> In your Aura console, click the three dots menu → "Import Database" → drag in <code>fincen.dump</code>. This skips Steps 4 and 5 entirely — your data is already loaded. Jump straight to Step 6.</div>
+    </div>
+  </div>
+
+  <!-- DESKTOP PATH -->
+  <div id="path-desktop" class="path-content">
+    <h3 style="margin: 20px 0 16px; font-size: 18px;">Neo4j Desktop Setup</h3>
+
+    <div class="checklist">
+      <div class="checklist-item">
+        <input type="checkbox" id="d1" onchange="updateProgress()">
+        <label for="d1"><strong>Download Neo4j Desktop</strong>
+          <span class="detail">Go to <strong>neo4j.com/download</strong> → Download the Desktop app for your OS. It's free (requires registration).</span>
+        </label>
+      </div>
+      <div class="checklist-item">
+        <input type="checkbox" id="d2" onchange="updateProgress()">
+        <label for="d2"><strong>Install &amp; launch</strong>
+          <span class="detail">Run the installer. On first launch, paste the activation key from your download email.</span>
+        </label>
+      </div>
+      <div class="checklist-item">
+        <input type="checkbox" id="d3" onchange="updateProgress()">
+        <label for="d3"><strong>Create a new project + database</strong>
+          <span class="detail">Click "New" → "Create Project" → Name it "FinCEN" → Inside the project, click "Add" → "Local DBMS" → Name it "fincen" → Set a password → Create.</span>
+        </label>
+      </div>
+      <div class="checklist-item">
+        <input type="checkbox" id="d4" onchange="updateProgress()">
+        <label for="d4"><strong>Install the APOC plugin</strong>
+          <span class="detail">Click the three dots on your database → "Manage" → "Plugins" tab → Find APOC → Install. This library is needed for the JSON loading script.</span>
+        </label>
+      </div>
+      <div class="checklist-item">
+        <input type="checkbox" id="d5" onchange="updateProgress()">
+        <label for="d5"><strong>Start the database</strong>
+          <span class="detail">Click the ▶ Start button. Wait for "Active" status.</span>
+        </label>
+      </div>
+      <div class="checklist-item">
+        <input type="checkbox" id="d6" onchange="updateProgress()">
+        <label for="d6"><strong>Open Neo4j Browser</strong>
+          <span class="detail">Click the blue "Open" button → Select "Neo4j Browser." You're now in the query editor.</span>
+        </label>
+      </div>
+    </div>
+
+    <div class="callout tip">
+      <span class="callout-icon">✅</span>
+      <div class="callout-body"><strong>Shortcut: Use the dump file.</strong> After creating your database, click the three dots → "Import Dump" → select <code>fincen.dump</code>. This loads everything pre-built. Jump to Step 6.</div>
+    </div>
+  </div>
+</section>
+
+<!-- ═══════════ STEP 4: INGEST ═══════════ -->
+<section id="ingest">
+  <div class="section-label"><span class="num">4</span> Ingest the Data</div>
+  <h2>Load data into Neo4j</h2>
+
+  <p>With Neo4j Browser open, you'll paste a Cypher script that does all the heavy lifting. Think of Cypher as "SQL for graphs" — it's the query language Neo4j uses.</p>
+
+  <div class="callout warning">
+    <span class="callout-icon">⚠️</span>
+    <div class="callout-body"><strong>If you used the dump file shortcut</strong>, skip this entire step — your data is already loaded. Jump to <a href="#verify" style="color: var(--accent);">Step 5</a>.</div>
+  </div>
+
+  <h3 style="margin: 24px 0 12px; font-size: 18px;">What the script does (in plain English)</h3>
+
+  <p>The <code>fincen_csv.cypher</code> script runs through <strong>four phases</strong>:</p>
+
+  <div class="card-grid" style="grid-template-columns: 1fr 1fr;">
+    <div class="card">
+      <h3>Phase 1: Create indexes</h3>
+      <p>Sets up "speed dials" so Neo4j can find nodes quickly — like adding tabs to a binder.</p>
+    </div>
+    <div class="card">
+      <h3>Phase 2: Load transactions</h3>
+      <p>Reads <code>download_transactions_map.csv</code> from GitHub and creates a <code>Filing</code> node for each row.</p>
+    </div>
+    <div class="card">
+      <h3>Phase 3: Load bank connections</h3>
+      <p>Reads <code>download_bank_connections.csv</code>, creates <code>Entity</code> nodes for banks, and links them to filings via <code>FILED</code> and <code>CONCERNS</code> relationships.</p>
+    </div>
+    <div class="card">
+      <h3>Phase 4: Build the full web</h3>
+      <p>Creates the remaining <code>Entity</code> nodes (originator, beneficiary banks), <code>Country</code> nodes, and all remaining relationships.</p>
+    </div>
+  </div>
+
+  <h3 style="margin: 28px 0 12px; font-size: 18px;">Run the script</h3>
+
+  <div class="checklist">
+    <div class="checklist-item">
+      <input type="checkbox" id="i1" onchange="updateProgress()">
+      <label for="i1"><strong>Open the file <code>fincen_csv.cypher</code></strong>
+        <span class="detail">Open this file from the repo in any text editor — or view it directly on GitHub.</span>
+      </label>
+    </div>
+    <div class="checklist-item">
+      <input type="checkbox" id="i2" onchange="updateProgress()">
+      <label for="i2"><strong>Copy the ENTIRE contents</strong>
+        <span class="detail">Select all (Ctrl+A / Cmd+A) and copy (Ctrl+C / Cmd+C). It's about 50 lines.</span>
+      </label>
+    </div>
+    <div class="checklist-item">
+      <input type="checkbox" id="i3" onchange="updateProgress()">
+      <label for="i3"><strong>Paste into Neo4j Browser's editor bar</strong>
+        <span class="detail">Click the editor bar at the top of Neo4j Browser and paste. You should see the full script.</span>
+      </label>
+    </div>
+    <div class="checklist-item">
+      <input type="checkbox" id="i4" onchange="updateProgress()">
+      <label for="i4"><strong>Click the blue ▶ (Play) button</strong>
+        <span class="detail">The script will run. You'll see progress messages. This takes 1-3 minutes depending on your connection.</span>
+      </label>
+    </div>
+  </div>
+
+  <div class="callout warning">
+    <span class="callout-icon">⚠️</span>
+    <div class="callout-body"><strong>Common issue:</strong> If you see <code>apoc.date.parse</code> errors, make sure the APOC plugin is installed (Desktop users). On Aura free tier, APOC is pre-installed. If issues persist, you can run the statements <strong>one at a time</strong> — each block separated by a semicolon is a separate statement.</div>
+  </div>
+
+  <details>
+    <summary>📋 View the full <code>fincen_csv.cypher</code> script with annotations</summary>
+    <div class="details-body">
+      <div class="code-block">
+        <div class="code-header">
+          <span class="lang">Cypher</span>
+          <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+        </div>
+        <pre><span class="comment">// ── PHASE 1: Create constraints and indexes ──</span>
+<span class="comment">// These ensure uniqueness and speed up lookups</span>
+<span class="keyword">create constraint</span> on (c:Country) assert c.code is unique;
+<span class="keyword">create constraint</span> on (e:Entity) assert e.id is unique;
+<span class="keyword">create constraint</span> on (f:Filing) assert f.id is unique;
+<span class="keyword">create index</span> on :Filing(icij_sar_id);
+<span class="keyword">create index</span> on :Entity(name);
+<span class="keyword">create index</span> on :Filing(begin);
+<span class="keyword">create index</span> on :Filing(end);
+<span class="keyword">create index</span> on :Filing(amount);
+<span class="keyword">create index</span> on :Country(name);
+
+<span class="comment">// ── PHASE 2: Load transaction filings from CSV ──</span>
+<span class="keyword">load csv with headers from</span>
+  <span class="string">"https://raw.githubusercontent.com/jexp/fincen/main/download_transactions_map.csv"</span>
+  <span class="keyword">as</span> <span class="variable">value</span>
+<span class="keyword">merge</span> (s:Filing {id:<span class="variable">value</span>.id}) <span class="keyword">set</span> s += <span class="variable">value</span>;
+
+<span class="comment">// ── PHASE 3: Load bank connections from CSV ──</span>
+<span class="keyword">load csv with headers from</span>
+  <span class="string">"https://raw.githubusercontent.com/jexp/fincen/main/download_bank_connections.csv"</span>
+  <span class="keyword">as</span> <span class="variable">value</span>
+<span class="keyword">match</span> (f:Filing {icij_sar_id:<span class="variable">value</span>.icij_sar_id})
+<span class="keyword">merge</span> (filer:Entity {id:<span class="variable">value</span>.filer_org_name_id})
+  <span class="keyword">on create set</span> filer.name = <span class="variable">value</span>.filer_org_name
+<span class="keyword">merge</span> (other:Entity {id:<span class="variable">value</span>.entity_b_id})
+  <span class="keyword">on create set</span> other.name = <span class="variable">value</span>.entity_b
+<span class="keyword">merge</span> (c:Country {code:<span class="variable">value</span>.entity_b_iso_code})
+  <span class="keyword">on create set</span> c.name = <span class="variable">value</span>.entity_b_country
+<span class="keyword">merge</span> (f)&lt;-[:FILED]-(filer)
+<span class="keyword">merge</span> (f)-[:CONCERNS]-&gt;(other)
+<span class="keyword">merge</span> (other)-[:COUNTRY]-&gt;(c);
+
+<span class="comment">// ── PHASE 4: Build remaining relationships ──</span>
+<span class="keyword">match</span> (f:Filing)
+<span class="keyword">set</span> f.transactions = toInteger(f.number_transactions)
+<span class="keyword">set</span> f.amount = toFloat(f.amount_transactions)
+<span class="comment">// ... creates originator, beneficiary entities and links them</span>
+<span class="comment">// ... creates country nodes and COUNTRY relationships</span></pre>
+      </div>
+    </div>
+  </details>
+</section>
+
+<!-- ═══════════ STEP 5: VERIFY ═══════════ -->
+<section id="verify">
+  <div class="section-label"><span class="num">5</span> Verify It Worked</div>
+  <h2>Sanity check your data</h2>
+
+  <p>Run these quick queries in Neo4j Browser to confirm everything loaded correctly. Paste each one into the editor bar and hit ▶.</p>
+
+  <h3 style="margin: 20px 0 12px; font-size: 16px;">Count your nodes</h3>
+  <div class="code-block">
+    <div class="code-header">
+      <span class="lang">Cypher</span>
+      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+    </div>
+    <pre><span class="keyword">MATCH</span> (n)
+<span class="keyword">RETURN</span> labels(n) <span class="keyword">AS</span> type, count(n) <span class="keyword">AS</span> total
+<span class="keyword">ORDER BY</span> total <span class="keyword">DESC</span>;</pre>
+  </div>
+
+  <p>You should see roughly:</p>
+  <table class="data-table">
+    <thead><tr><th>Type</th><th>Expected Count (approx)</th></tr></thead>
+    <tbody>
+      <tr><td><code>Filing</code></td><td>~3,500 - 4,500</td></tr>
+      <tr><td><code>Entity</code></td><td>~400 - 600</td></tr>
+      <tr><td><code>Country</code></td><td>~100 - 200</td></tr>
+    </tbody>
+  </table>
+
+  <h3 style="margin: 28px 0 12px; font-size: 16px;">Count your relationships</h3>
+  <div class="code-block">
+    <div class="code-header">
+      <span class="lang">Cypher</span>
+      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+    </div>
+    <pre><span class="keyword">MATCH</span> ()-[r]-&gt;()
+<span class="keyword">RETURN</span> type(r) <span class="keyword">AS</span> relationship, count(r) <span class="keyword">AS</span> total
+<span class="keyword">ORDER BY</span> total <span class="keyword">DESC</span>;</pre>
+  </div>
+
+  <h3 style="margin: 28px 0 12px; font-size: 16px;">Spot-check a filing</h3>
+  <div class="code-block">
+    <div class="code-header">
+      <span class="lang">Cypher</span>
+      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+    </div>
+    <pre><span class="keyword">MATCH</span> (f:Filing)--(e:Entity)
+<span class="keyword">WHERE</span> f.amount > <span class="number">10000000</span>
+<span class="keyword">RETURN</span> f, e
+<span class="keyword">LIMIT</span> <span class="number">25</span>;</pre>
+  </div>
+
+  <div class="callout tip">
+    <span class="callout-icon">✅</span>
+    <div class="callout-body"><strong>Visual check:</strong> When you run the spot-check query, Neo4j Browser will render an interactive graph visualization. You should see purple Filing nodes connected to orange Entity nodes. Click any node to inspect its properties.</div>
+  </div>
+</section>
+
+<!-- ═══════════ STEP 6: EXPLORE ═══════════ -->
+<section id="explore">
+  <div class="section-label"><span class="num">6</span> Explore &amp; Query</div>
+  <h2>Start asking questions of your graph</h2>
+
+  <p>This is where the graph starts paying off. Here are starter queries that demonstrate the power of connected data, ordered from simple to complex.</p>
+
+  <h3 style="margin: 24px 0 12px; font-size: 18px;">🏦 Top 10 Biggest Filings</h3>
+  <div class="code-block">
+    <div class="code-header">
+      <span class="lang">Cypher</span>
+      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+    </div>
+    <pre><span class="keyword">MATCH</span> (f:Filing)
+<span class="keyword">RETURN</span> f
+<span class="keyword">ORDER BY</span> f.amount <span class="keyword">DESC</span>
+<span class="keyword">LIMIT</span> <span class="number">10</span>;</pre>
+  </div>
+
+  <h3 style="margin: 24px 0 12px; font-size: 18px;">🔗 Biggest Filings WITH Their Connected Banks</h3>
+  <p>This is where graphs shine — one query to see the filing <em>and</em> everyone involved.</p>
+  <div class="code-block">
+    <div class="code-header">
+      <span class="lang">Cypher</span>
+      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+    </div>
+    <pre><span class="keyword">MATCH</span> (f:Filing)
+<span class="keyword">WITH</span> f <span class="keyword">ORDER BY</span> f.amount <span class="keyword">DESC LIMIT</span> <span class="number">10</span>
+<span class="keyword">MATCH</span> (f)--(e:Entity)
+<span class="keyword">RETURN</span> *;</pre>
+  </div>
+
+  <h3 style="margin: 24px 0 12px; font-size: 18px;">💰 Banks with the Highest Total Transaction Volume</h3>
+  <div class="code-block">
+    <div class="code-header">
+      <span class="lang">Cypher</span>
+      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+    </div>
+    <pre><span class="keyword">MATCH</span> (e:Entity)--(f:Filing)
+<span class="keyword">WITH</span> e, round(sum(f.amount)) <span class="keyword">AS</span> total
+<span class="keyword">WITH</span> e, total <span class="keyword">ORDER BY</span> total <span class="keyword">DESC LIMIT</span> <span class="number">10</span>
+<span class="keyword">OPTIONAL MATCH</span> (e)-[:COUNTRY]-(c:Country)
+<span class="keyword">RETURN</span> e.name, c.name, total;</pre>
+  </div>
+
+  <h3 style="margin: 24px 0 12px; font-size: 18px;">🌐 Money Flows Between Banks (the "follow the money" query)</h3>
+  <div class="code-block">
+    <div class="code-header">
+      <span class="lang">Cypher</span>
+      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+    </div>
+    <pre><span class="keyword">MATCH</span> (source:Entity)&lt;-[:ORIGINATOR]-(f:Filing)-[:BENEFITS]-&gt;(target:Entity)
+<span class="keyword">WITH</span> source, target, round(sum(f.amount)) <span class="keyword">AS</span> total
+<span class="keyword">ORDER BY</span> total <span class="keyword">DESC LIMIT</span> <span class="number">10</span>
+<span class="keyword">RETURN</span> source.name, target.name, total;</pre>
+  </div>
+
+  <div class="analogy">
+    <div class="label">Why this matters for GraphRAG</div>
+    <p>These queries demonstrate <strong>graph traversal</strong> — hopping from node to node across relationships. This is exactly what GraphRAG does under the hood: instead of searching flat text, it follows connections to find contextually relevant information. You're learning the fundamental skill.</p>
+  </div>
+</section>
+
+<!-- ═══════════ STEP 7: GRAPHRAG NEXT STEPS ═══════════ -->
+<section id="graphrag">
+  <div class="section-label"><span class="num">7</span> GraphRAG Next Steps</div>
+  <h2>Where to go from here</h2>
+
+  <p>Now that you have a working graph database with real financial-crime data, here's how to layer on GraphRAG capabilities. Think of this as a <strong>three-rung ladder</strong>:</p>
+
+  <div class="card-grid" style="grid-template-columns: 1fr;">
+    <div class="card" style="border-left: 3px solid var(--green);">
+      <h3>🟢 Rung 1 — Query the Graph Directly (You're here)</h3>
+      <p>Write Cypher queries in Neo4j Browser. Explore visually with Neo4j Bloom. Understand the shape of your data and what questions it can answer. This is your foundation.</p>
+    </div>
+    <div class="card" style="border-left: 3px solid var(--amber);">
+      <h3>🟡 Rung 2 — Connect Python to Neo4j</h3>
+      <p>Use the <code>neo4j</code> Python driver to query your graph programmatically. This bridges the gap between your graph database and AI/LLM tooling. Install with <code>pip install neo4j</code>.</p>
+    </div>
+    <div class="card" style="border-left: 3px solid var(--accent);">
+      <h3>🔵 Rung 3 — Add LLM + RAG Layer</h3>
+      <p>Use <strong>LangChain's Neo4j integration</strong> (<code>langchain-neo4j</code>) or <strong>LlamaIndex's Knowledge Graph</strong> module to let an LLM query your graph with natural language. Ask "Which banks moved the most money to countries on the sanctions list?" and get AI-generated answers grounded in your graph data.</p>
+    </div>
+  </div>
+
+  <h3 style="margin: 28px 0 12px; font-size: 18px;">Python starter: Connect to your graph</h3>
+  <div class="code-block">
+    <div class="code-header">
+      <span class="lang">Python</span>
+      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+    </div>
+    <pre><span class="comment"># pip install neo4j</span>
+<span class="keyword">from</span> neo4j <span class="keyword">import</span> GraphDatabase
+
+<span class="comment"># Replace with your connection details</span>
+<span class="variable">URI</span> = <span class="string">"neo4j+s://your-aura-instance.databases.neo4j.io"</span>
+<span class="variable">AUTH</span> = (<span class="string">"neo4j"</span>, <span class="string">"your-password"</span>)
+
+<span class="keyword">with</span> GraphDatabase.driver(<span class="variable">URI</span>, auth=<span class="variable">AUTH</span>) <span class="keyword">as</span> driver:
+    records, summary, keys = driver.execute_query(
+        <span class="string">"MATCH (e:Entity)--(f:Filing) "</span>
+        <span class="string">"RETURN e.name AS bank, round(sum(f.amount)) AS total "</span>
+        <span class="string">"ORDER BY total DESC LIMIT 5"</span>,
+        database_=<span class="string">"neo4j"</span>,
+    )
+    <span class="keyword">for</span> record <span class="keyword">in</span> records:
+        <span class="function">print</span>(f<span class="string">"{record['bank']}: ${record['total']:,.0f}"</span>)</pre>
+  </div>
+
+  <h3 style="margin: 28px 0 12px; font-size: 18px;">LangChain GraphRAG starter</h3>
+  <div class="code-block">
+    <div class="code-header">
+      <span class="lang">Python</span>
+      <button class="copy-btn" onclick="copyCode(this)">Copy</button>
+    </div>
+    <pre><span class="comment"># pip install langchain-neo4j langchain-openai</span>
+<span class="keyword">from</span> langchain_neo4j <span class="keyword">import</span> Neo4jGraph, GraphCypherQAChain
+<span class="keyword">from</span> langchain_openai <span class="keyword">import</span> ChatOpenAI
+
+<span class="comment"># Connect to your Neo4j instance</span>
+<span class="variable">graph</span> = Neo4jGraph(
+    url=<span class="string">"neo4j+s://your-aura-instance.databases.neo4j.io"</span>,
+    username=<span class="string">"neo4j"</span>,
+    password=<span class="string">"your-password"</span>,
+)
+
+<span class="comment"># Create a chain that converts natural language → Cypher → answer</span>
+<span class="variable">chain</span> = GraphCypherQAChain.from_llm(
+    llm=ChatOpenAI(model=<span class="string">"gpt-4"</span>, temperature=<span class="number">0</span>),
+    graph=<span class="variable">graph</span>,
+    verbose=<span class="keyword">True</span>,
+)
+
+<span class="comment"># Ask a question in plain English</span>
+<span class="variable">result</span> = <span class="variable">chain</span>.invoke({
+    <span class="string">"query"</span>: <span class="string">"Which banks moved the most money and to which countries?"</span>
+})
+<span class="function">print</span>(<span class="variable">result</span>[<span class="string">"result"</span>])</pre>
+  </div>
+
+  <div class="callout tip">
+    <span class="callout-icon">✅</span>
+    <div class="callout-body"><strong>Key insight for your consultancy:</strong> GraphRAG excels when the <em>relationships</em> between data points matter as much as the data points themselves. HR use cases like org-chart traversal, skills-to-role matching, compliance audit trails, and workforce planning are natural graph problems. This FinCEN dataset is practice for that same pattern.</div>
+  </div>
+
+  <h3 style="margin: 28px 0 12px; font-size: 18px;">Recommended learning resources</h3>
+
+  <div class="card-grid">
+    <div class="card">
+      <h3>Neo4j GraphAcademy</h3>
+      <p>Free courses on Cypher, graph modeling, and GDS (Graph Data Science). Start with "Neo4j Fundamentals."</p>
+    </div>
+    <div class="card">
+      <h3>LangChain Neo4j Docs</h3>
+      <p>Official guide for building GraphRAG chains. Covers Cypher QA, vector + graph hybrid search.</p>
+    </div>
+    <div class="card">
+      <h3>Microsoft GraphRAG</h3>
+      <p>Microsoft's open-source GraphRAG framework. Different approach (auto-builds the graph from text) — worth comparing.</p>
+    </div>
+  </div>
+
+</section>
+
+<!-- ─── END SECTION ─── -->
+<section style="text-align: center; padding: 60px 0; border-top: 1px solid var(--border);">
+  <p style="font-family: var(--serif); font-size: 28px; color: var(--text); max-width: 100%;">You're ready to explore.</p>
+  <p style="color: var(--text-dim); margin-top: 8px; max-width: 100%;">Built for Brett · InsightRiot · Feb 2026</p>
+</section>
+
+</main>
+
+<script>
+// ─── PATH CHOOSER ───
+function choosePath(path) {
+  document.querySelectorAll('.path-option').forEach(el => el.classList.remove('selected'));
+  document.querySelectorAll('.path-content').forEach(el => el.classList.remove('visible'));
+  event.currentTarget.classList.add('selected');
+  document.getElementById('path-' + path).classList.add('visible');
+}
+
+// ─── COPY CODE ───
+function copyCode(btn) {
+  const pre = btn.closest('.code-block').querySelector('pre');
+  const text = pre.innerText;
+  navigator.clipboard.writeText(text).then(() => {
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = 'Copy', 2000);
+  });
+}
+
+// ─── SCROLL PROGRESS ───
+window.addEventListener('scroll', () => {
+  const scrollTop = window.scrollY;
+  const docHeight = document.documentElement.scrollHeight - window.innerHeight;
+  const pct = Math.min((scrollTop / docHeight) * 100, 100);
+  document.getElementById('progress-bar').style.width = pct + '%';
+
+  // Update active nav link
+  const sections = document.querySelectorAll('section');
+  let currentId = '';
+  sections.forEach(s => {
+    if (s.getBoundingClientRect().top < 200) currentId = s.id;
+  });
+  document.querySelectorAll('nav a').forEach(a => {
+    a.classList.toggle('active', a.getAttribute('href') === '#' + currentId);
+  });
+});
+
+// ─── CHECKLIST PROGRESS ───
+function updateProgress() {
+  const total = document.querySelectorAll('.checklist-item input').length;
+  const checked = document.querySelectorAll('.checklist-item input:checked').length;
+  const pct = Math.round((checked / total) * 100);
+  document.getElementById('progress-text').textContent = checked + ' of ' + total + ' tasks completed';
+  document.getElementById('bar-fill').style.width = pct + '%';
+}
+</script>
+</body>
+</html>
